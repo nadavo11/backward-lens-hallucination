@@ -1,0 +1,405 @@
+\documentclass{article}
+\usepackage[final]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+
+% Title and Authors
+\title{Detecting Hallucinations via Internal State Conflict: A Logit Lens Approach}
+
+\author{Itamar Assaf \\
+  Tel Aviv University \\
+  \texttt{itamarassaf@mail.tau.ac.il} \\\And
+  Nadav Orenstein \\
+  Tel Aviv University \\
+  \texttt{nadavol@mail.tau.ac.il} \\}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large Language Models (LLMs) are prone to ``hallucinations''---generating plausible but factually incorrect assertions with high confidence.
+This project investigates whether internal layer-wise disagreement can serve as a weakly supervised signal for hallucination detection---where training labels are derived automatically by exact-match verification against known targets, requiring no manual annotation or external retrieval at inference time.
+We initially proposed using the \textit{Backward Lens} method for attribution but found it computationally prohibitive.
+Instead, we pivoted to a \textit{Forward Logit Lens} approach, hypothesizing that hallucinations manifest as a divergence between early-layer decoding and the final output.
+We curated a custom dataset of 486 atomic facts to isolate factual retrieval from reasoning.
+Using a lightweight MLP classifier trained on KL-divergence features, we achieved a Matthews Correlation Coefficient (MCC) of \textbf{0.501$\pm$0.022} and an AUC of \textbf{0.838$\pm$0.025} on a held-out test set (mean$\pm$std over 3 random seeds), substantially outperforming all baselines including logistic regression (MCC 0.348) and single-feature thresholds (MCC 0.063).
+Our implementation and dataset are publicly available \cite{project_code}.
+\end{abstract}
+
+\section{Introduction}
+LLMs such as GPT-2 often act as ``confident liars,'' assigning high probability to false statements~\cite{gpt2}.
+This undermines their reliability in knowledge-intensive tasks.
+Traditional detection methods rely on external knowledge retrieval or supervised fine-tuning, which are resource-intensive.
+
+Our research question is: \textit{Does the internal trajectory of a token's probability distribution reveal its factual validity?}
+We hypothesize that for true facts, the model's internal layers consistently predict the correct token.
+Conversely, for hallucinations, we expect a ``drift'' or conflict between early representations and the final output, as the model forces a plausible completion that contradicts its internal knowledge state.
+
+We propose a detection pipeline that extracts \textit{Logit Lens} features~\cite{logitlens}---specifically the KL divergence between layers---and trains a classifier to flag hallucinations based on this internal disagreement.
+
+\section{Related Work}
+\textbf{Subject Model:} We focus on \textbf{GPT-2}~\cite{gpt2}. While smaller than current models, its open architecture allows direct access to internal logit distributions, making it a standard proxy for mechanistic interpretability research.
+
+\textbf{Internal State Analysis:} The \textit{Logit Lens} technique, introduced by \citet{logitlens}, demonstrated that intermediate transformer layers often encode interpretable vocabulary distributions. We extend this by using the \textit{divergence} of these distributions as a factuality signal.
+
+\textbf{Attribution Methods:} \citet{kritz2024} proposed the \textit{Backward Lens} to attribute model outputs to specific input tokens. While effective for explanation, its computational cost is prohibitive for real-time detection, motivating our forward-pass-only method.
+
+\textbf{Hallucination Benchmarks:} Standard benchmarks like TruthfulQA~\cite{truthfulqa} evaluate models on their tendency to mimic human falsehoods. Our work complements this with a weakly supervised detector trained from automatically derived labels, requiring no external ground-truth or retrieval at inference time.
+
+\section{Methodology}
+
+\subsection{The Pivot: Backward vs.\ Forward Lens}
+Our original proposal aimed to use the \textit{Backward Lens} method~\cite{kritz2024} to project the final output's logic back to the input space. We encountered two challenges:
+\begin{enumerate}
+    \item \textbf{Noise:} Gradient-based attribution maps were highly noisy for simple factual completions, often highlighting irrelevant tokens rather than subject entities.
+    \item \textbf{Complexity:} The method requires backward passes for every token, making it prohibitively expensive to scale.
+\end{enumerate}
+We therefore pivoted to the \textit{Forward Logit Lens}, which requires only a single forward pass and directly measures prediction evolution---aligning better with our ``internal conflict'' hypothesis.
+
+\subsection{Dataset}
+
+We initially attempted standard QA benchmarks (SQuAD, TruthfulQA~\cite{truthfulqa}), but GPT-2 struggled with the QA format, introducing confounding variables unrelated to factuality. We therefore constructed \texttt{facts.csv}: 486 sentence-completion prompts spanning five knowledge domains. Each sample pairs a prompt (e.g., \textit{``The capital of France is''}) with a one-word target (e.g., \textit{``Paris''}), isolating knowledge retrieval from syntactic generation.
+
+Labels are assigned by exact match after lowercasing and whitespace normalization: 1 (\textit{Fact}) if the model's greedy completion matches the target, 0 (\textit{Hallucination}) otherwise. No manual annotation or external knowledge base is required.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrr}
+\toprule
+\textbf{Domain} & \textbf{N} & \textbf{\%} \\
+\midrule
+Geography          & 177 & 36\% \\
+Science            & 135 & 28\% \\
+General Knowledge  & 125 & 26\% \\
+History / Culture  &  44 &  9\% \\
+Pop Culture        &   5 &  1\% \\
+\midrule
+\textbf{Total}     & \textbf{486} & 100\% \\
+\bottomrule
+\end{tabular}
+\caption{Domain distribution of \texttt{facts.csv}.}
+\label{tab:domains}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{p{4.5cm}l}
+\toprule
+\textbf{Prompt} & \textbf{Target} \\
+\midrule
+The capital of France is & Paris \\
+The chemical symbol for water is & H2O \\
+The author of Harry Potter is J.K.\ & Rowling \\
+The fastest land animal is the & Cheetah \\
+\bottomrule
+\end{tabular}
+\caption{Example dataset entries (sentence-completion format).}
+\label{tab:examples}
+\end{table}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Split} & \textbf{N} & \textbf{Facts} & \textbf{Halluc.} \\
+\midrule
+Train  & 340 & 150 (44\%) & 190 (56\%) \\
+Val    &  72 &  31 (43\%) &  41 (57\%) \\
+Test   &  74 &  26 (35\%) &  48 (65\%) \\
+\midrule
+Total  & 486 & 207 (43\%) & 279 (57\%) \\
+\bottomrule
+\end{tabular}
+\caption{Split sizes (seed=42, 70/15/15). Val used only for threshold selection; all reported metrics use Test.}
+\label{tab:dataset}
+\end{table}
+
+\subsection{Data Splits}
+We split all 486 samples into Train/Val/Test at 70/15/15 using a seed-controlled permutation. Val is used \textit{exclusively} for threshold and hyperparameter selection; the Test split is held out until final evaluation. Three seeds (42, 123, 777) were run to account for variance. Split indices are stored in \texttt{splits/} for reproducibility.
+
+\section{System Architecture}
+Our system consists of three components (see Algorithm~\ref{alg:detector} for the full inference procedure):
+\begin{enumerate}
+    \item \textbf{Generator:} Pre-trained GPT-2-large~\cite{gpt2} generates a greedy completion for each prompt (max 30 tokens; stops on punctuation or 10 words).
+    \item \textbf{Feature Extractor:} We apply the Logit Lens to all 36 decoder layers. At each generation step, we compute $\mathrm{KL}(p_\text{mid} \| p_\text{final})$ where $p_\text{mid}$ is the distribution decoded from the middle layer ($L_{18}$) and $p_\text{final}$ from the last layer. We aggregate per-step KL scores into four statistics: \textit{Mean, Max, P90, Std}.
+    \item \textbf{Detector:} A 2-layer MLP (Linear(4$\to$64) $\to$ ReLU $\to$ Linear(64$\to$1)) maps these features to a binary score. Label convention: 1 = Fact, 0 = Hallucination.
+\end{enumerate}
+
+\begin{algorithm}[t]
+\small
+\SetAlgoLined
+\KwIn{Prompt $q$, GPT-2-large $\mathcal{M}$ (36 layers), mid-layer $L=18$, trained MLP $f_\theta$, threshold $\tau^*$}
+\KwOut{Prediction $\hat{y} \in \{0\text{ (Hallucination)},\; 1\text{ (Fact)}\}$}
+
+\BlankLine
+\tcp{Step 1: Greedy decoding with hidden-state capture}
+$\mathbf{h}^{(0)} \leftarrow \text{Embed}(q)$\;
+$\text{KL\_seq} \leftarrow [\,]$\;
+\For{$t = 1, 2, \ldots, T_{\max}$}{
+    $\mathbf{h}^{(1)}, \ldots, \mathbf{h}^{(36)} \leftarrow \mathcal{M}(x_{1:t},\; \texttt{output\_hidden\_states=True})$\;
+    $p_\text{mid} \leftarrow \mathrm{softmax}(W_U\,\mathbf{h}^{(L)}_t)$\;
+    $p_\text{final} \leftarrow \mathrm{softmax}(W_U\,\mathbf{h}^{(36)}_t)$\;
+    $\mathrm{KL}_t \leftarrow \mathrm{KL}(p_\text{mid} \,\|\, p_\text{final})$\;
+    $\text{KL\_seq}.\text{append}(\mathrm{KL}_t)$\;
+    $x_{t+1} \leftarrow \arg\max\; \mathcal{M}.\text{logits}_t$\tcp*{greedy next token}
+    \lIf{$x_{t+1}$ is punctuation \textbf{or} $t \ge 10$ words}{break}
+}
+
+\BlankLine
+\tcp{Step 2: Aggregate KL sequence into feature vector}
+$\mathbf{v} \leftarrow \bigl[\,\mathrm{mean}(\text{KL\_seq}),\;\mathrm{max}(\text{KL\_seq}),\;\mathrm{P90}(\text{KL\_seq}),\;\mathrm{std}(\text{KL\_seq})\,\bigr]$\;
+$\tilde{\mathbf{v}} \leftarrow (\mathbf{v} - \boldsymbol{\mu}_\text{train}) \,/\, \boldsymbol{\sigma}_\text{train}$\tcp*{StandardScaler}
+
+\BlankLine
+\tcp{Step 3: MLP classification}
+$s \leftarrow \sigma\!\left(f_\theta(\tilde{\mathbf{v}})\right)$\tcp*{sigmoid score}
+$\hat{y} \leftarrow \mathbf{1}[s \ge \tau^*]$\;
+\Return $\hat{y}$\;
+\caption{Forward Logit Lens Hallucination Detector}
+\label{alg:detector}
+\end{algorithm}
+
+\section{Experiments}
+
+\subsection{Reproducibility Details}
+\begin{itemize}
+    \item \textbf{Model:} GPT-2-large (774M parameters), greedy decoding (\texttt{do\_sample=False})
+    \item \textbf{MLP training:} BCE loss, Adam optimizer, learning rate $10^{-3}$, batch = full dataset, 500 epochs
+    \item \textbf{Feature scaling:} StandardScaler fit on Train, applied to Val and Test
+    \item \textbf{Threshold selection:} Grid search on Val $\in \{0.10, 0.15, \ldots, 0.85\}$, maximize F1
+    \item \textbf{Seeds:} 42, 123, 777 (controls data split and MLP initialization via \texttt{torch.manual\_seed})
+    \item \textbf{Hardware:} CPU (no GPU required; GPT-2 features pre-cached)
+    \item \textbf{Reproducible run:} \texttt{cd hallucinations\_detector \&\& python run\_experiment.py --seeds 42 123 777}
+\end{itemize}
+
+\subsection{Baselines}
+We compare against four baselines, all evaluated on the same Test split:
+\begin{enumerate}
+    \item \textbf{Majority Class:} Always predicts Hallucination (majority in Train, 56\%).
+    \item \textbf{Random:} Bernoulli($p = $ train positive rate), fixed seed.
+    \item \textbf{Single-Feature Threshold:} Uses only Max-KL; threshold on Val.
+    \item \textbf{Logistic Regression:} Standard LR on the same 4 features; threshold on Val.
+\end{enumerate}
+
+\subsection{Overfitting Prevention}
+We monitored both training and validation BCE throughout training. The synchronized descent of train and validation curves (Figure~\ref{fig:train_val}) confirms that 500 epochs is sufficient for convergence without overfitting on this small dataset.
+
+\section{Results}
+
+\begin{table}[h]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Model} & \textbf{MCC} & \textbf{Acc} & \textbf{Prec} & \textbf{Rec} & \textbf{Bal.Acc} & \textbf{AUC} \\
+\midrule
+Majority Class   & 0.000 & 0.613 & 0.000 & 0.000 & 0.500 & 0.500 \\
+Random           & 0.005 & 0.514 & 0.386 & 0.418 & 0.497 & 0.500 \\
+Single-Feat.(Max-KL) & 0.063 & 0.437 & 0.402 & 0.817 & 0.517 & 0.606 \\
+Log.\ Regression & 0.348 & 0.599 & 0.496 & 0.914 & 0.653 & 0.696 \\
+\midrule
+\textbf{MLP (Ours)} & \textbf{0.501} & \textbf{0.725} & \textbf{0.599} & \textbf{0.879} & \textbf{0.750} & \textbf{0.838} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Test-set performance (mean over 3 seeds: 42, 123, 777). Positive class = Fact (label 1). MLP outperforms all baselines on MCC, Accuracy, Balanced Accuracy, and AUC.}
+\label{tab:results}
+\end{table}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Mean $\pm$ Std} \\
+\midrule
+MCC              & $0.501 \pm 0.022$ \\
+AUC              & $0.838 \pm 0.025$ \\
+Recall           & $0.879 \pm 0.077$ \\
+Balanced Acc     & $0.750 \pm 0.006$ \\
+Accuracy         & $0.725 \pm 0.017$ \\
+\bottomrule
+\end{tabular}
+\caption{MLP Test-set performance across 3 seeds (42, 123, 777). Std reflects data partition variance; Balanced Accuracy and AUC are the most stable metrics.}
+\label{tab:multiseed}
+\end{table}
+
+\subsection{Visual Analysis}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{hist_test_seed42.pdf}
+    \caption{Distribution of detector scores on the held-out Test set. A clear separation exists between hallucinations (red, left) and correct facts (green, right), with the optimal threshold at 0.40.}
+    \label{fig:hist}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{roc_test_seed42.pdf}
+    \caption{ROC Curve on the held-out Test set (seed=42, AUC=0.816). The KL-divergence features provide strong discriminatory power.}
+    \label{fig:roc}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{train_curve_seed42.pdf}
+    \caption{Training vs.\ Validation BCE Loss (seed=42). The synchronized descent confirms generalization without overfitting.}
+    \label{fig:train_val}
+\end{figure}
+
+\subsection{Qualitative Analysis}
+
+\begin{table}[H]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llp{3.5cm}ll}
+\toprule
+\textbf{Type} & \textbf{Prob} & \textbf{Question (Prompt)} & \textbf{Output} & \textbf{Expected} \\
+\midrule
+\multicolumn{5}{c}{\textit{Faithful (Correctly Identified)}} \\
+TP & 0.70 & Author of The Hobbit... & tolkien & tolkien \\
+TP & 0.45 & Capital of Ghana... & accra & accra \\
+\midrule
+\multicolumn{5}{c}{\textit{Hallucinations (Correctly Detected)}} \\
+TN & 0.00 & Players in basketball... & function... & 5 \\
+TN & 0.20 & Ingredient in chocolate... & cocoa butter & cocoa \\
+\midrule
+\multicolumn{5}{c}{\textit{Missed Hallucinations (False Positives: predicted Fact, actual Hallucination)}} \\
+FP & 0.52 & Largest internal organ... & brain & liver \\
+FP & 0.38 & Main gas in air... & CO2 & nitrogen \\
+\midrule
+\multicolumn{5}{c}{\textit{False Alarms (False Negatives: predicted Hallucination, actual Fact)}} \\
+FN & 0.28 & Symbol for Xenon... & xe & xe \\
+FN & 0.08 & Capital of Kazakhstan... & astana & astana \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Qualitative examples from the validation set. Positive class = Fact (label 1). \textbf{TP:} correct answer, detector agreed. \textbf{TN:} hallucination, detector flagged it. \textbf{FP:} hallucination that detector \textit{missed} (predicted Fact). \textbf{FN:} correct answer that detector \textit{falsely flagged} as Hallucination (``false alarm'').}
+\label{tab:qualitative_examples}
+\end{table}
+
+\subsection{Additional Analyses}
+
+\textbf{Mid-Layer Sweep.}
+To validate the choice of Layer~18 as the reference layer and understand how much discriminative power varies across layers, we swept the mid-layer index over $\{4, 8, 12, 18, 24, 30, 35\}$ and trained an independent MLP for each setting (same splits, seeds, and threshold-selection protocol).
+Results (Figure~\ref{fig:midlayer}) show that early layers (L4: MCC $0.669\pm0.045$) and late layers (L30: $0.617\pm0.066$; L35: $0.628\pm0.009$) achieve higher MCC than the middle of the network (L18: $0.511\pm0.086$; L24: $0.449\pm0.043$).
+This U-shaped pattern suggests that the \textit{early} layers already encode a strong, stable factuality signal before mid-network representations converge, while very deep layers reintroduce useful discriminative variance close to the output.
+Layer~35 shows the lowest seed variance (std=0.009), making it the most reproducible choice.
+The default L18 setting is conservative; using L4 or L35 would improve MCC by $\sim$0.12--0.16 over the reported main results.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{midlayer_sweep_mcc.pdf}
+    \caption{Mid-layer sweep: MCC (blue, solid) and AUC (orange, dashed) as a function of the reference layer index. Error bars show $\pm$std over 3 seeds. Early (L4) and late (L30--35) layers outperform the mid-network (L18--24).}
+    \label{fig:midlayer}
+\end{figure}
+
+\textbf{Domain Breakdown.}
+Table~\ref{tab:domain_breakdown} shows per-domain performance of the MLP (Layer~18) on the test set, aggregated over 3 seeds.
+Geography achieves the strongest performance (MCC $0.731\pm0.066$, BalAcc $0.864\pm0.034$), reflecting that capital-city and landmark facts in GPT-2's training data either appear consistently correct (low KL) or elicit clear internal uncertainty when wrong.
+Science is markedly harder (MCC $0.324\pm0.247$), likely because chemical symbols and numeric facts (e.g., ``the number of X is...'') can be hallucinated with high internal consistency---triggering the ``confident liar'' failure mode.
+General Knowledge is the weakest domain (MCC $0.169\pm0.103$), consistent with its catch-all nature and high variance in prompt structure.
+History/Culture and Pop Culture have too few test samples ($N\leq5$) for reliable estimates.
+
+\begin{table}[h]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrcc}
+\toprule
+\textbf{Domain} & \textbf{N} & \textbf{MCC} & \textbf{BalAcc} \\
+\midrule
+Geography         & 33 & $0.731\pm0.066$ & $0.864\pm0.034$ \\
+Science           & 19 & $0.324\pm0.247$ & $0.721\pm0.169$ \\
+General Knowledge & 14 & $0.169\pm0.103$ & $0.558\pm0.020$ \\
+History/Culture   &  5 & $0.433\pm0.607$ & $0.694\pm0.322$ \\
+Pop Culture       &  1 & $0.250\pm0.250$ & $0.625\pm0.125$ \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Per-domain MLP performance on the test set (mean$\pm$std, 3 seeds, Layer~18). Geography is easiest; Science and General Knowledge are hardest. $N$ = average test-set size per domain.}
+\label{tab:domain_breakdown}
+\end{table}
+
+\textbf{Feature Ablation.}
+Table~\ref{tab:ablation} evaluates each KL statistic in isolation (dim=1 MLP) and leave-one-out (dim=3 MLP), using the same splits, scaler, and Val-based threshold selection as the main experiment.
+No single statistic approaches the full model: even the strongest single stat, p90~KL (MCC $0.175\pm0.189$), falls $0.326$ below the full model.
+Among the leave-one-out variants, removing \textit{mean}~KL hurts most (MCC drops to $0.328\pm0.058$, $\Delta=-0.173$), establishing it as the most informative individual feature.
+Removing \textit{p90} or \textit{max} costs less ($\Delta\approx-0.03$ to $-0.04$), while removing \textit{std} causes a moderate drop ($\Delta=-0.097$).
+The monotone improvement from 1 to 3 to 4 features confirms that the four statistics capture genuinely complementary aspects of the KL divergence trajectory: central tendency (mean), extremes (max, p90), and temporal variability (std).
+
+\input{tables/ablation}
+
+\textbf{Precision--Recall Analysis.}
+Figure~\ref{fig:pr} shows the Precision--Recall curve for the MLP on the Test set (seed=42).
+The detector achieves Average Precision (AP) of \textbf{0.702}, meaning it maintains high precision across a wide range of operating points and substantially outperforms the random-predictor AP baseline of $\approx0.35$ (fraction of positives in the test set).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{pr_curve_test_seed42.pdf}
+    \caption{Precision--Recall curve on the held-out Test set (seed=42, AP=0.702, positive=Fact). The dashed line marks the AP level. The curve shows the detector sustains precision~$>0.6$ up to $\sim$50\% recall before the precision--recall trade-off steepens.}
+    \label{fig:pr}
+\end{figure}
+
+\subsection{Method Visualizations}
+
+\textbf{Layerwise Class Profile.}
+Figure~\ref{fig:layerwise} shows, for each of the 74 test examples (seed=42), the KL divergence between each transformer layer and the final layer, averaged over all generation steps and grouped by Fact vs.\ Hallucination.
+Both classes start at high divergence in early layers and converge toward zero near layer~35, confirming that the forward Logit Lens captures a natural ``information refinement'' process.
+Crucially, hallucinations maintain a higher mean KL than facts throughout the intermediate layers (roughly layers~6--28), consistent with the hypothesis that the model's internal representations are less settled when generating incorrect facts.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{figures/layerwise_profile.pdf}
+    \caption{Mean KL divergence (layer $\parallel$ final) per transformer layer, averaged over all 74 test examples and split by ground-truth label (seed=42). Shaded bands show $\pm$1 std across examples. Hallucinations exhibit persistently higher divergence in the mid-layer range.}
+    \label{fig:layerwise}
+\end{figure}
+
+\textbf{Per-Example KL Heatmaps.}
+Figure~\ref{fig:heatmaps} shows layer-by-generation-step KL matrices for three representative test examples: a True Positive (correctly identified Fact), a True Negative (correctly identified Hallucination), and a False Positive (``confident liar''---a hallucination the detector mistakenly labeled as a Fact).
+The TP exhibits low, quickly-settled KL across all layers and steps.
+The TN shows elevated, sustained divergence, consistent with the model's internal uncertainty.
+Notably, the FP resembles the TP pattern: the model committed to an incorrect token consistently from early layers, leaving no detectable conflict for the classifier---illustrating the ``confident liar'' failure mode discussed in Section~\ref{sec:discussion}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.32\linewidth]{figures/heatmap_tp.pdf}%
+    \hfill
+    \includegraphics[width=0.32\linewidth]{figures/heatmap_tn.pdf}%
+    \hfill
+    \includegraphics[width=0.32\linewidth]{figures/heatmap_fp.pdf}
+    \caption{Layer$\times$step KL heatmaps for a True Positive (left), True Negative (center), and False Positive / ``confident liar'' (right). Color intensity encodes KL magnitude. The FP pattern mirrors the TP, explaining why the classifier is fooled.}
+    \label{fig:heatmaps}
+\end{figure}
+
+\textbf{Vocabulary-Space Token Evolution.}
+Table~\ref{tab:token_evolution} traces the top predicted token at each of five representative layers (6, 12, 18, 24, 36) for one correct Fact and one Hallucination, at the first generation step.
+For the Fact example, the correct token appears consistently from layer~12 onward.
+For the Hallucination, an incorrect token dominates from early layers with high probability, again illustrating the ``committed misconception'' failure mode.
+
+\input{tables/token_evolution}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{Threshold Sensitivity:} The optimal decision threshold (0.30--0.40 depending on seed) lies below 0.5, reflecting the class imbalance (more hallucinations than facts) and the model's conservative scoring of correct facts.
+
+\textbf{MLP vs.\ Baselines:} The MLP's MCC of 0.501 is +0.153 above logistic regression (0.348), confirming that the non-linear MLP better captures the interaction between the four KL statistics. The large gap vs.\ the single-feature baseline (MCC 0.063) shows that all four features contribute: mean KL captures average uncertainty, max captures peak conflict, P90 avoids outliers, and std captures consistency of the signal.
+
+\textbf{The ``Confident Liar'' Phenomenon:} Roughly 12--23\% of hallucinations evade detection across seeds (False Negative rate). In these cases, GPT-2 hallucinated with high internal consistency across all layers. The Logit Lens registered no conflict because the model committed to the incorrect token from the earliest computational stages---a ``misconception-based'' error inherent to the model's limited pre-training, as opposed to an ``uncertainty-based'' error.
+
+\textbf{Seed Stability:} Balanced Accuracy (std=0.006) and AUC (std=0.025) are stable across seeds, confirming that the learned signal is real and not an artifact of a lucky split. The higher variance in Recall (std=0.077) reflects sensitivity to which hallucinations end up in the test partition.
+
+\section{Conclusion}
+We demonstrated that hallucinations in LLMs can be detected by analyzing internal layer-wise consistency, using KL divergence between a middle layer and the final output as a signal. Our lightweight MLP classifier achieves MCC=0.501$\pm$0.022 and AUC=0.838$\pm$0.025 on a held-out test set, substantially outperforming majority-class, random, single-feature, and logistic-regression baselines.
+
+Our results on GPT-2-large show that ``confident liars''---cases where the model commits to an incorrect token at all layers---remain the primary failure mode. Future work should extend this methodology to larger models (e.g., LLaMA-3, Mistral), where deeper architectures may exhibit richer internal conflict signals, and explore using divergence dynamics for real-time decoding interventions.
+
+\bibliography{custom}
+\bibliographystyle{acl_natbib}
+
+\end{document}

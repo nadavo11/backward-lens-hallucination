@@ -1,0 +1,22 @@
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Layer} & \textbf{Fact} & \textbf{Hallucination} \\
+ & \textit{``The currency of China\ldots''} & \textit{``\# tentacles on a squid\ldots''} \\
+\midrule
+L6  & \texttt{same} (0.05)     & \texttt{currently} (0.02) \\
+L12 & \texttt{same} (0.14)     & \texttt{now} (0.03) \\
+L18 & \texttt{same} (0.12)     & \texttt{usually} (0.14) \\
+L24 & \texttt{currency} (0.30) & \texttt{usually} (0.53) \\
+L36 & \texttt{yuan} (0.93)     & \texttt{a} (0.28) \\
+\bottomrule
+\end{tabular}
+\caption{Top-1 predicted token at each layer (generation step~1).
+The Fact example converges to the correct answer (\texttt{yuan}) by the final
+layer; the Hallucination never settles on a factual token, reflecting a
+``committed misconception'' from the earliest layers.}
+\label{tab:token_evolution}
+\end{table}

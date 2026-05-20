@@ -1,0 +1,6 @@
+domain,N_total,MCC_mean,MCC_std,BalAcc_mean,BalAcc_std,AUC_mean,AUC_std
+General Knowledge,14,0.1691,0.1032,0.5582,0.0195,0.694,0.0466
+Geography,33,0.731,0.066,0.8637,0.0341,0.8838,0.0101
+History / Culture,5,0.433,0.6067,0.6944,0.3215,0.7963,0.2144
+Pop Culture / Sports,1,0.25,0.25,0.625,0.125,1.0,0.0
+Science,19,0.3239,0.2472,0.7207,0.1685,0.7829,0.1431

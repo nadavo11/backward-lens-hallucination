@@ -1,0 +1,15 @@
+domain,seed,N_test,N_fact,N_hall,MCC,BalAcc,AUC
+General Knowledge,42,13,7,6,0.3118,0.5833,0.7381
+Geography,42,34,18,16,0.7133,0.8472,0.8715
+History / Culture,42,4,2,2,1.0,1.0,1.0
+Pop Culture / Sports,42,1,1,0,0.0,0.5,nan
+Science,42,22,4,18,0.5164,0.8333,0.9444
+General Knowledge,123,18,9,9,0.124,0.5556,0.6296
+Geography,123,33,18,15,0.8192,0.9111,0.8963
+History / Culture,123,5,4,1,-0.4082,0.25,0.5
+Pop Culture / Sports,123,3,2,1,0.5,0.75,1.0
+Science,123,15,2,13,0.4804,0.8462,0.8077
+General Knowledge,777,13,6,7,0.0714,0.5357,0.7143
+Geography,777,33,14,19,0.6605,0.8327,0.8835
+History / Culture,777,6,3,3,0.7071,0.8333,0.8889
+Science,777,22,3,19,-0.025,0.4825,0.5965
